@@ -73,6 +73,11 @@ and the tweet is HTML-escaped before it is shown again.
 | Jetty (`jetty-*.jar`) | 7.6.16 | Apache 2.0 / EPL 1.0 |
 | Servlet API (`servlet-api-2.5.jar`) | 2.5 | Apache 2.0 |
 
+## History
+
+Written as a course assignment during my Ph.D. studies in Computer Engineering at TOBB ETU
+(TOBB University of Economics and Technology, 2014-2017).
+
 ## Related
 
 - [sentiment-analysis-using-combined-different-algorithms](https://github.com/sercankulcu/sentiment-analysis-using-combined-different-algorithms):
