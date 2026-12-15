@@ -1,0 +1,27 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile
+        run: javac -nowarn --release 8 -encoding UTF-8 -cp "lib/*" -d bin src/SentimentAnalyzer/SentimentAnalyzer.java
+      - name: Start the server and classify two tweets
+        run: |
+          java -cp "lib/*:bin" SentimentAnalyzer.SentimentAnalyzer 11111 > server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:11111/ > /dev/null && break; sleep 1; done
+          curl -sf --data-urlencode "text=seni çok seviyorum canım" http://localhost:11111/analysis > pos.html
+          curl -sf --data-urlencode "text=berbat bir gün, çok üzgünüm" http://localhost:11111/analysis > neg.html
+          cat server.log
+          grep -q "Majority vote" pos.html
+          test "$(grep -o 'Loaded models/' server.log | wc -l)" -eq 5
+          grep -q 'Majority vote</th><th class="Negative"' neg.html

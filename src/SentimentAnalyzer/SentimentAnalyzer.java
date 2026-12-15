@@ -1,140 +1,153 @@
 package SentimentAnalyzer;
 
 /**
- * A Java class that implements a sentiment analyzer, based on WEKA.
+ * A small web server that classifies a Turkish tweet as positive or negative with five Weka
+ * models (Naive Bayes, Multinomial Naive Bayes, Complement Naive Bayes, LibSVM and J48) and shows
+ * their predictions and the majority vote.
+ *
+ *   java -cp "lib/*:bin" SentimentAnalyzer.SentimentAnalyzer [port]     (default port 11111)
+ *
+ * Run from the repository root, because the models are loaded from ./models.
  */
 
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.util.Locale;
+
+import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import javax.servlet.ServletException;
-import java.io.IOException;
-import org.eclipse.jetty.server.Handler;
-import org.eclipse.jetty.server.Server;
+
 import org.eclipse.jetty.server.Request;
+import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.handler.AbstractHandler;
 
-import weka.core.*;
 import weka.classifiers.meta.FilteredClassifier;
+import weka.core.Attribute;
+import weka.core.FastVector;
+import weka.core.Instance;
+import weka.core.Instances;
+import weka.core.SerializationHelper;
 
-import java.io.*;
+public class SentimentAnalyzer extends AbstractHandler {
 
-public class SentimentAnalyzer extends AbstractHandler{
+	static final Locale TURKISH = new Locale("tr", "TR");
+	static final String[] NAMES = { "Naive Bayes", "Multinomial Naive Bayes", "Complement Naive Bayes", "LibSVM", "J48" };
+	static final String[] FILES = { "naivebayes", "multinomial", "complement", "libsvm", "j48" };
 
-	Instances instances;
-	FilteredClassifier classifierNaiveBayes;
-	FilteredClassifier classifierComplement;
-	FilteredClassifier classifierMultinomial;
-	FilteredClassifier classifierLibSVM;
-	FilteredClassifier classifierJ48;
+	private final FilteredClassifier[] models = new FilteredClassifier[FILES.length];
 
-	public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response) 
-			throws IOException, ServletException
-	{
+	SentimentAnalyzer() throws Exception {
+		for (int i = 0; i < FILES.length; i++) {
+			String file = "models/" + FILES[i] + ".model";
+			try {
+				models[i] = (FilteredClassifier) SerializationHelper.read(file);
+			} catch (Exception e) {
+				throw new IllegalStateException("Cannot load " + file + ". Run from the repository root with "
+						+ "lib/weka.jar and lib/libsvm.jar on the class path.", e);
+			}
+			System.out.println("Loaded " + file);
+		}
+	}
+
+	/** A one-instance data set in the layout the models were trained on. */
+	static Instances makeInstance(String tweet) {
+		String text = tweet.toLowerCase(TURKISH).replaceAll("[^a-zÃ§ÄŸÄ±Ã¶ÅŸÃ¼ ]", " ");
+
+		FastVector classValues = new FastVector(2);
+		classValues.addElement("Negative");
+		classValues.addElement("Positive");
+		Attribute textAttribute = new Attribute("text", (FastVector) null);
+		Attribute classAttribute = new Attribute("class", classValues);
+		FastVector attributes = new FastVector(2);
+		attributes.addElement(textAttribute);
+		attributes.addElement(classAttribute);
+
+		Instances instances = new Instances("Test relation", attributes, 1);
+		instances.setClassIndex(1);
+		Instance instance = new Instance(2);
+		instance.setValue(textAttribute, text);
+		instances.add(instance);
+		return instances;
+	}
+
+	static String escape(String s) {
+		StringBuilder b = new StringBuilder(s.length());
+		for (char c : s.toCharArray()) {
+			switch (c) {
+				case '<': b.append("&lt;"); break;
+				case '>': b.append("&gt;"); break;
+				case '&': b.append("&amp;"); break;
+				case '"': b.append("&quot;"); break;
+				case '\'': b.append("&#39;"); break;
+				default: b.append(c);
+			}
+		}
+		return b.toString();
+	}
+
+	@Override
+	public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response)
+			throws IOException, ServletException {
+		if (!"/".equals(target) && !"/analysis".equals(target)) {
+			return;                                     // let Jetty answer 404 (e.g. /favicon.ico)
+		}
+		request.setCharacterEncoding("UTF-8");
 		response.setContentType("text/html;charset=utf-8");
 		response.setStatus(HttpServletResponse.SC_OK);
 		baseRequest.setHandled(true);
-		response.getWriter().println("<h1>Sentiment	Analysis on Turkish	Tweets</h1>");
-		response.getWriter().println("<form method=\"post\" action=\"analysis\"><br></br>");
-		response.getWriter().println("<input type=\"text\" name=\"text\" value=\"Enter Some Text...\" size=\"140\" maxlength=\"140\" onfocus=\"this.value=''\"><br></br>");
-		response.getWriter().println("<input type=\"submit\" value=\"Show Result!\" align=\"center\"></form><br></br>Tweet: ");
 
-		if(baseRequest.toString().contains("analysis")) {
-
-			String tweet = request.getParameter("text");
-			response.getWriter().println(tweet + "<br></br>");
-
-			makeInstance(tweet);
-
-			response.getWriter().println("<table style=\"width:20%\">");
-			response.getWriter().println("<tr><td><b>Algorithm</b></td><td>"+ "<b>Prediction</b>" +" </td></tr>");
-			response.getWriter().println("<tr><td>NaiveBayes</td><td>"+ classify(classifierNaiveBayes) +" </td></tr>");
-			response.getWriter().println("<tr><td>Multinomial</td><td>"+ classify(classifierMultinomial) +"  </td></tr>");
-			response.getWriter().println("<tr><td>Complement</td><td>"+ classify(classifierComplement) +" </td></tr>");
-			response.getWriter().println("<tr><td>LibSVM</td><td>"+ classify(classifierLibSVM) +" </td></tr>");
-			response.getWriter().println("<tr><td>J48</td><td>"+ classify(classifierJ48) +" </td></tr>");
-			response.getWriter().println("</table>");
-
+		String tweet = request.getParameter("text");
+		if (tweet != null) {
+			tweet = tweet.trim();
 		}
+		PrintWriter out = response.getWriter();
+		out.println("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+				+ "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+				+ "<title>Sentiment Analysis of Turkish Tweets</title><style>"
+				+ "body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;color:#222}"
+				+ "textarea{width:100%;font:inherit;padding:8px;box-sizing:border-box}"
+				+ "button{margin-top:8px;padding:8px 18px;font:inherit;cursor:pointer}"
+				+ "table{border-collapse:collapse;margin-top:16px;min-width:340px}"
+				+ "td,th{border-bottom:1px solid #ddd;padding:6px 10px;text-align:left}"
+				+ ".Positive{color:#1a7f37;font-weight:600}.Negative{color:#c62828;font-weight:600}"
+				+ "</style></head><body>");
+		out.println("<h1>Sentiment Analysis of Turkish Tweets</h1>");
+		out.println("<form method=\"post\" action=\"/analysis\" accept-charset=\"UTF-8\">"
+				+ "<textarea name=\"text\" rows=\"3\" maxlength=\"280\" placeholder=\"Bir tweet yazÄ±n / Enter a tweet\">"
+				+ (tweet == null ? "" : escape(tweet)) + "</textarea><br>"
+				+ "<button type=\"submit\">Analyze</button></form>");
+
+		if (tweet != null && !tweet.isEmpty()) {
+			Instances instances = makeInstance(tweet);
+			out.println("<table><tr><th>Model</th><th>Prediction</th></tr>");
+			int positive = 0;
+			for (int i = 0; i < models.length; i++) {
+				String label;
+				try {
+					double pred = models[i].classifyInstance(instances.instance(0));
+					label = instances.classAttribute().value((int) pred);
+				} catch (Exception e) {
+					label = "error";
+				}
+				if ("Positive".equals(label)) {
+					positive++;
+				}
+				out.println("<tr><td>" + NAMES[i] + "</td><td class=\"" + label + "\">" + label + "</td></tr>");
+			}
+			String vote = positive * 2 > models.length ? "Positive" : "Negative";
+			out.println("<tr><th>Majority vote</th><th class=\"" + vote + "\">" + vote + " (" + positive + " of "
+					+ models.length + " positive)</th></tr></table>");
+		}
+		out.println("</body></html>");
 	}
 
-	public FilteredClassifier loadModel(String fileName) {
-
-		FilteredClassifier classifier = new FilteredClassifier();
-
-		try {
-
-			ObjectInputStream in = new ObjectInputStream(new FileInputStream(fileName));
-			Object tmp = in.readObject();
-			classifier = (FilteredClassifier) tmp;
-			in.close();
-			System.out.println("Loaded model: " + fileName);
-		} 
-		catch (Exception e) {
-			// Given the cast, a ClassNotFoundException must be caught along with the IOException
-			System.out.println("Problem found when reading: " + fileName + e.getMessage());
-		}
-
-		return classifier;
-	}
-
-	public void makeInstance(String str) {
-
-		String tweet = new String(str);
-		tweet = tweet.toLowerCase();
-		tweet = tweet.replaceAll("[^a-zöçþðüý ]", " ");
-		System.out.println("Tweet is: " + tweet);
-
-		// Create the attributes, class and text
-		FastVector fvNominalVal = new FastVector(3);
-		fvNominalVal.addElement("Negative");
-		fvNominalVal.addElement("Positive");
-		Attribute attribute1 = new Attribute("class", fvNominalVal);
-		Attribute attribute2 = new Attribute("text",(FastVector) null);
-		// Create list of instances with one element
-		FastVector fvWekaAttributes = new FastVector(2);
-		fvWekaAttributes.addElement(attribute2);
-		fvWekaAttributes.addElement(attribute1);
-		instances = new Instances("Test relation", fvWekaAttributes, 1);           
-		// Set class index
-		instances.setClassIndex(1);
-		// Create and add the instance
-		Instance instance = new Instance(2);
-		instance.setValue(attribute2, tweet);
-		instances.add(instance);	
-	}
-
-
-	public String classify(FilteredClassifier filteredclassifier) {
-
-		double pred = 0;
-		try {
-
-			pred = filteredclassifier.classifyInstance(instances.instance(0));
-			return instances.classAttribute().value((int) pred);
-		}
-		catch (Exception e) {
-			System.out.println("Problem found when classifying the text");
-		}
-
-		return "Negative";
-	}
-
-	public static void main (String[] args) throws Exception {
-
-		SentimentAnalyzer messageclassifier;
-
-		messageclassifier = new SentimentAnalyzer();
-
-		messageclassifier.classifierNaiveBayes = messageclassifier.loadModel("./models/naivebayes.model");
-		messageclassifier.classifierMultinomial = messageclassifier.loadModel("./models/multinomial.model");
-		messageclassifier.classifierComplement = messageclassifier.loadModel("./models/complement.model");
-		messageclassifier.classifierLibSVM = messageclassifier.loadModel("./models/libsvm.model");
-		messageclassifier.classifierJ48 = messageclassifier.loadModel("./models/j48.model");
-
-		Server server = new Server(11111);
-		server.setHandler((Handler) messageclassifier);
-
-		server.start();	
+	public static void main(String[] args) throws Exception {
+		int port = args.length > 0 ? Integer.parseInt(args[0]) : 11111;
+		Server server = new Server(port);
+		server.setHandler(new SentimentAnalyzer());
+		server.start();
+		System.out.println("Open http://localhost:" + port + "/ in a browser.");
 		server.join();
 	}
-}	
+}
